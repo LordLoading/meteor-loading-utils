@@ -25,6 +25,7 @@ package com.lutils.modules;
 
 import com.lutils.LUtils;
 import meteordevelopment.meteorclient.events.entity.player.BlockBreakingCooldownEvent;
+import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
@@ -43,15 +44,21 @@ import net.minecraft.block.entity.SignBlockEntity;
 import net.minecraft.block.entity.SignText;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
+import net.minecraft.network.packet.c2s.play.UpdateSignC2SPacket;
+import net.minecraft.network.packet.s2c.play.SignEditorOpenS2CPacket;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -68,10 +75,10 @@ public class SignAura extends Module {
         .build()
     );
 
-    private final Setting<meteordevelopment.meteorclient.systems.modules.world.Nuker.Mode> mode = sgGeneral.add(new EnumSetting.Builder<meteordevelopment.meteorclient.systems.modules.world.Nuker.Mode>()
+    private final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
         .name("mode")
-        .description("The way the blocks are broken.")
-        .defaultValue(meteordevelopment.meteorclient.systems.modules.world.Nuker.Mode.Flatten)
+        .description("The way signs are broken.")
+        .defaultValue(Mode.BREAK)
         .build()
     );
 
@@ -263,6 +270,7 @@ public class SignAura extends Module {
     );
 
     private final List<BlockPos> blocks = new ArrayList<>();
+    private final Set<BlockPos> silentEdits = new HashSet<>();
 
     private boolean firstBlock;
     private final BlockPos.Mutable lastBlockPos = new BlockPos.Mutable();
@@ -286,11 +294,16 @@ public class SignAura extends Module {
         noBlockTimer = 0;
     }
 
+    @Override
+    public void onDeactivate() {
+        silentEdits.clear();
+    }
+
     @EventHandler
     private void onRender(Render3DEvent event) {
         if (enableRenderBounding.get()) {
             // Render bounding box if cube and should break stuff
-            if (shape.get() != meteordevelopment.meteorclient.systems.modules.world.Nuker.Shape.Sphere && mode.get() != meteordevelopment.meteorclient.systems.modules.world.Nuker.Mode.Smash) {
+            if (shape.get() != meteordevelopment.meteorclient.systems.modules.world.Nuker.Shape.Sphere) {
                 int minX = Math.min(pos1.getX(), pos2.getX());
                 int minY = Math.min(pos1.getY(), pos2.getY());
                 int minZ = Math.min(pos1.getZ(), pos2.getZ());
@@ -364,9 +377,6 @@ public class SignAura extends Module {
             maxv = 1 + Math.max(range_up.get(), range_down.get());
         }
 
-        if (mode.get() == meteordevelopment.meteorclient.systems.modules.world.Nuker.Mode.Flatten) {
-            pos1.setY((int) Math.floor(pY));
-        }
         Box box = new Box(pos1.toCenterPos(), pos2.toCenterPos());
 
         // Find blocks to break
@@ -385,12 +395,6 @@ public class SignAura extends Module {
             }
 
             if (!BlockUtils.canBreak(blockPos, blockState)) return;
-
-            // Flatten
-            if (mode.get() == meteordevelopment.meteorclient.systems.modules.world.Nuker.Mode.Flatten && blockPos.getY() < Math.floor(mc.player.getY())) return;
-
-            // Smash
-            if (mode.get() == meteordevelopment.meteorclient.systems.modules.world.Nuker.Mode.Smash && blockState.getHardness(mc.world, blockPos) != 0) return;
 
 
             BlockEntity blockEntity = MinecraftClient.getInstance().world.getBlockEntity(blockPos);
@@ -489,18 +493,54 @@ public class SignAura extends Module {
     }
 
     private void breakBlock(BlockPos blockPos) {
-        if (packetMine.get()) {
-            mc.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, blockPos, BlockUtils.getDirection(blockPos)));
-            mc.player.swingHand(Hand.MAIN_HAND);
-            mc.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, blockPos, BlockUtils.getDirection(blockPos)));
+        if (mode.get() == Mode.BREAK || (mode.get() == Mode.BREAK_ON_GROUND && mc.player.isOnGround())) {
+            if (packetMine.get()) {
+                mc.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, blockPos, BlockUtils.getDirection(blockPos)));
+                mc.player.swingHand(Hand.MAIN_HAND);
+                mc.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, blockPos, BlockUtils.getDirection(blockPos)));
+            } else {
+                BlockUtils.breakBlock(blockPos, swingHand.get());
+            }
         } else {
-            BlockUtils.breakBlock(blockPos, swingHand.get());
+            BlockHitResult hit = new BlockHitResult(
+                Vec3d.ofCenter(blockPos),
+                BlockUtils.getDirection(blockPos),
+                blockPos,
+                false
+            );
+
+            silentEdits.add(blockPos.toImmutable());
+
+            mc.getNetworkHandler().sendPacket(new PlayerInteractBlockC2SPacket(
+                mc.player.getActiveHand(),
+                hit,
+                0
+            ));
+            mc.getNetworkHandler().sendPacket(new UpdateSignC2SPacket(
+                blockPos, true, "", "", "", ""
+            ));
+            mc.getNetworkHandler().sendPacket(new UpdateSignC2SPacket(
+                blockPos, false, "", "", "", ""
+            ));
         }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
     private void onBlockBreakingCooldown(BlockBreakingCooldownEvent event) {
         event.cooldown = 0;
+    }
+
+    @EventHandler
+    private void onPacketReceive(PacketEvent.Receive event) {
+        if (event.packet instanceof SignEditorOpenS2CPacket packet && silentEdits.remove(packet.getPos())) {
+            event.cancel();
+        }
+    }
+
+    public enum Mode {
+        BREAK,
+        CONTENTS,
+        BREAK_ON_GROUND
     }
 
     public static int chebyshevDist(int x1, int y1, int z1, int x2, int y2, int z2) {
