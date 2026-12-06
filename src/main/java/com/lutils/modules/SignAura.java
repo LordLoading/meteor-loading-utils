@@ -400,37 +400,17 @@ public class SignAura extends Module {
             BlockEntity blockEntity = MinecraftClient.getInstance().world.getBlockEntity(blockPos);
 
             if (blockEntity instanceof SignBlockEntity sign) {
-                SignText frontText = sign.getFrontText();
-                SignText backText = sign.getBackText();
+                boolean empty = isEmpty(sign);
+                boolean foundInstance = containsSearch(sign);
 
-                Text[] linesFront = frontText.getMessages(false);
-                Text[] linesBack = backText.getMessages(false);
-                Text[] lines = new Text[linesFront.length + linesBack.length];
-                System.arraycopy(linesFront, 0, lines, 0, linesFront.length);
-                System.arraycopy(linesBack, 0, lines, linesFront.length, linesBack.length);
+                if (empty) {
+                    boolean breaking = mode.get() == Mode.BREAK
+                        || (mode.get() == Mode.BREAK_ON_GROUND && mc.player.isOnGround());
 
-                boolean foundInstance = false;
-                boolean empty = true;
-
-                for (Text line : lines) for (String str : strings.get()) {
-                    if (!line.getString().isEmpty()) {
-                        empty = false;
-                        if (caseInsensitive.get()) {
-                            if (line.getString().toLowerCase().contains(str.toLowerCase())) {
-                                if(str.isEmpty()) continue;
-                                foundInstance = true;
-                                break;
-                            }
-                            if (line.getString().contains(str)) {
-                                if(str.isEmpty()) continue;
-                                foundInstance = true;
-                                break;
-                            }
-                        }
-                    }
+                    if (!removeEmpty.get() || !breaking) return;
+                } else if (!foundInstance) {
+                    return;
                 }
-
-                if(!foundInstance && !(empty && removeEmpty.get())) return;
             } else {
                 return;
             }
@@ -502,32 +482,75 @@ public class SignAura extends Module {
                 BlockUtils.breakBlock(blockPos, swingHand.get());
             }
         } else {
-            BlockHitResult hit = new BlockHitResult(
-                Vec3d.ofCenter(blockPos),
-                BlockUtils.getDirection(blockPos),
-                blockPos,
-                false
-            );
-
-            silentEdits.add(blockPos.toImmutable());
-
-            mc.getNetworkHandler().sendPacket(new PlayerInteractBlockC2SPacket(
-                mc.player.getActiveHand(),
-                hit,
-                0
-            ));
-            mc.getNetworkHandler().sendPacket(new UpdateSignC2SPacket(
-                blockPos, true, "", "", "", ""
-            ));
-            mc.getNetworkHandler().sendPacket(new UpdateSignC2SPacket(
-                blockPos, false, "", "", "", ""
-            ));
+            removeContents(blockPos);
         }
+    }
+
+    private void removeContents(BlockPos blockPos) {
+        if (isEmptySign(blockPos)) return;
+
+        BlockHitResult hit = new BlockHitResult(
+            Vec3d.ofCenter(blockPos),
+            BlockUtils.getDirection(blockPos),
+            blockPos,
+            false
+        );
+
+        silentEdits.add(blockPos.toImmutable());
+
+        mc.getNetworkHandler().sendPacket(new PlayerInteractBlockC2SPacket(
+            mc.player.getActiveHand(),
+            hit,
+            0
+        ));
+        mc.getNetworkHandler().sendPacket(new UpdateSignC2SPacket(
+            blockPos, true, "", "", "", ""
+        ));
+        mc.getNetworkHandler().sendPacket(new UpdateSignC2SPacket(
+            blockPos, false, "", "", "", ""
+        ));
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
     private void onBlockBreakingCooldown(BlockBreakingCooldownEvent event) {
         event.cooldown = 0;
+    }
+
+    private boolean isEmptySign(BlockPos blockPos) {
+        if (!(mc.world.getBlockEntity(blockPos) instanceof SignBlockEntity sign)) return true;
+
+        return isEmpty(sign);
+    }
+
+    private boolean isEmpty(SignBlockEntity sign) {
+        return isEmpty(sign.getFrontText()) && isEmpty(sign.getBackText());
+    }
+
+    private boolean isEmpty(SignText text) {
+        for (Text line : text.getMessages(false)) {
+            if (!line.getString().isEmpty()) return false;
+        }
+
+        return true;
+    }
+
+    private boolean containsSearch(SignBlockEntity sign) {
+        for (SignText text : new SignText[] { sign.getFrontText(), sign.getBackText() }) {
+            for (Text line : text.getMessages(false)) {
+                String lineText = line.getString();
+                if (lineText.isEmpty()) continue;
+
+                for (String search : strings.get()) {
+                    if (search.isEmpty()) continue;
+
+                    if (caseInsensitive.get()
+                        ? lineText.toLowerCase().contains(search.toLowerCase())
+                        : lineText.contains(search)) return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     @EventHandler
